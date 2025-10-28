@@ -6,6 +6,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.movieflix.domain.model.MovieResult
+import com.google.gson.Gson
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -22,10 +23,14 @@ class MovieScheduler @Inject constructor(
             return
         }
 
+        val movieResultJson = Gson().toJson(movieResult)
+        
         val inputData = Data.Builder()
             .putInt(ScheduledMovieWorker.KEY_MOVIE_ID, movieResult.id ?: 0)
             .putString(ScheduledMovieWorker.KEY_MOVIE_TITLE, movieResult.title ?: movieResult.name ?: "Movie")
             .putString(ScheduledMovieWorker.KEY_MOVIE_OVERVIEW, movieResult.overview)
+            .putString(ScheduledMovieWorker.KEY_MOVIE_RESULT_JSON, movieResultJson)
+            .putLong(ScheduledMovieWorker.KEY_SCHEDULED_DATE, scheduledTimeMillis)
             .build()
 
         val workRequest = OneTimeWorkRequestBuilder<ScheduledMovieWorker>()

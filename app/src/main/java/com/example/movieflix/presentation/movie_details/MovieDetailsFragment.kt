@@ -53,11 +53,15 @@ import java.util.Locale
 import android.Manifest
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.tabs.TabLayout
 import com.google.gson.Gson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
@@ -94,6 +98,7 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
     private var isFav:Boolean=false
     private var isScheduled:Boolean = false
     private var currentScheduledDate: Long = 0
+    private var scheduleCheckRunnable: Runnable? = null
 
     private var mediaType:String? = null
     private var isOverviewExpanded = false
@@ -417,15 +422,19 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
         }
 
         scheduledViewModel.getAllScheduledMovies().observe(viewLifecycleOwner) { scheduledList ->
-            if (scheduledList.isNotEmpty()) {
-                for (scheduled in scheduledList) {
-                    if (scheduled.id == mediaId) {
-                        isScheduled = true
-                        currentScheduledDate = scheduled.scheduledDate
-                        updateScheduleButtonIcon()
-                        break
-                    }
-                }
+            // Check if current movie is in the scheduled list
+            val scheduledMovie = scheduledList.find { it.id == mediaId }
+            
+            // Always sync button state with database state
+            isScheduled = scheduledMovie != null
+            currentScheduledDate = scheduledMovie?.scheduledDate ?: 0
+            updateScheduleButtonIcon()
+            
+            // Start checking if scheduled time has passed
+            if (isScheduled) {
+                startScheduleTimeCheck()
+            } else {
+                stopScheduleTimeCheck()
             }
         }
 
@@ -655,6 +664,9 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
             currentScheduledDate = selectedDateTime
             isScheduled = true
             updateScheduleButtonIcon()
+            
+            // Start checking if scheduled time has passed
+            startScheduleTimeCheck()
             
             // Format date for toast
             val dateFormat = SimpleDateFormat("MMM dd, yyyy 'at' hh:mm a", Locale.getDefault())
@@ -1148,23 +1160,76 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
         })
     }
 
-    override fun onPause() {
-        super.onPause()
-        youTubePlayer?.pause()
-    }
-
     override fun onResume() {
         super.onResume()
-//        youTubePlayer?.play()
+        refreshScheduleStatus()
     }
 
-    override fun onStop() {
-        super.onStop()
-        youTubePlayer?.pause()
+    private fun refreshScheduleStatus() {
+        mediaId?.let { id ->
+            lifecycleScope.launch {
+                val scheduledEntity = scheduledViewModel.getScheduledMovieById(id)
+                isScheduled = scheduledEntity != null
+                currentScheduledDate = scheduledEntity?.scheduledDate ?: 0
+                withContext(Dispatchers.Main) {
+                    updateScheduleButtonIcon()
+                    if (isScheduled) {
+                        startScheduleTimeCheck()
+                    }
+                }
+            }
+        }
+    }
+    
+    private fun startScheduleTimeCheck() {
+        stopScheduleTimeCheck() // Clear any existing check
+        
+        scheduleCheckRunnable = object : Runnable {
+            override fun run() {
+                if (isScheduled && currentScheduledDate > 0) {
+                    val currentTime = System.currentTimeMillis()
+                    // If scheduled time has passed by more than 10 seconds, reset the button
+                    if (currentTime >= currentScheduledDate + 10000) {
+                        // Time has passed, reset the button
+                        isScheduled = false
+                        currentScheduledDate = 0
+                        updateScheduleButtonIcon()
+                        
+                        // Also delete from database to stay in sync
+                        lifecycleScope.launch {
+                            try {
+                                val entity = scheduledViewModel.getScheduledMovieById(mediaId ?: 0)
+                                entity?.let { scheduledViewModel.deleteScheduledMovie(movieResult, it.scheduledDate) }
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                            }
+                        }
+                        
+                        stopScheduleTimeCheck()
+                    } else {
+                        // Check again in 2 seconds
+                        binding.root.postDelayed(this, 2000)
+                    }
+                } else {
+                    stopScheduleTimeCheck()
+                }
+            }
+        }
+        
+        // Start checking
+        binding.root.postDelayed(scheduleCheckRunnable!!, 2000)
+    }
+    
+    private fun stopScheduleTimeCheck() {
+        scheduleCheckRunnable?.let {
+            binding.root.removeCallbacks(it)
+            scheduleCheckRunnable = null
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        stopScheduleTimeCheck()
         binding.fragmentMovieDetailsYt.release()
         youTubePlayerListener=null
         _binding=null

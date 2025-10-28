@@ -39,13 +39,18 @@ object NotificationHelper {
         context: Context,
         movieId: Int,
         movieTitle: String,
-        movieOverview: String?
+        movieOverview: String?,
+        movieResultJson: String
     ) {
         createNotificationChannel(context)
 
-        // Create intent to open the app
+        // Create intent to open the specific movie
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            action = Intent.ACTION_VIEW
+            putExtra("OPEN_MOVIE_DETAILS", true)
+            putExtra("MOVIE_DATA", movieResultJson)
+            putExtra("MOVIE_ID", movieId)
         }
 
         val pendingIntent: PendingIntent = PendingIntent.getActivity(
