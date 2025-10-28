@@ -45,6 +45,14 @@ import com.example.movieflix.presentation.viewmodels.FavMovieViewModel
 import com.example.movieflix.presentation.viewmodels.HomeInfoViewModel
 import com.example.movieflix.presentation.viewmodels.SearchMovieViewModel
 import com.example.movieflix.presentation.viewmodels.WatchListViewModel
+import com.example.movieflix.presentation.viewmodels.ScheduledViewModel
+import com.example.movieflix.data.local_storage.entity.ScheduledEntity
+import com.example.movieflix.core.notifications.NotificationHelper
+import java.text.SimpleDateFormat
+import java.util.Locale
+import android.Manifest
+import android.os.Build
+import androidx.activity.result.contract.ActivityResultContracts
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
@@ -80,9 +88,12 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
     }
     private val watchListViewModel:WatchListViewModel by viewModels()
     private val favMovieViewModel: FavMovieViewModel by viewModels()
+    private val scheduledViewModel: ScheduledViewModel by viewModels()
 
     private var isInWatchList:Boolean = false
     private var isFav:Boolean=false
+    private var isScheduled:Boolean = false
+    private var currentScheduledDate: Long = 0
 
     private var mediaType:String? = null
     private var isOverviewExpanded = false
@@ -96,6 +107,17 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
 
     private var isPlaying:Boolean = false
 
+    // Notification permission launcher
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        if (isGranted) {
+            // Permission granted, proceed with scheduling
+            showScheduleDateTimePicker()
+        } else {
+            showToast(requireContext(), "Notification permission is required for scheduled reminders")
+        }
+    }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         setStyle(STYLE_NO_FRAME, R.style.SheetDialog)
@@ -142,6 +164,7 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
                     showToast(requireContext(),"Movie removed from watchList")
                 }
                isInWatchList=!isInWatchList
+               updateScheduleButtonVisibility()
             }
 
             fragmentMovieDetailsFavBtn.setOnClickListener {
@@ -158,12 +181,44 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
                 }
 
                 isFav=!isFav
+                updateScheduleButtonVisibility()
 
             }
 
 
             fragmentMovieDetailsShareBtn.setOnClickListener(){
              shareMovie(requireContext(),movieResult.title.toString(),youtubeUrl)
+            }
+
+            fragmentMovieDetailsScheduleBtn.setOnClickListener {
+                if (!isScheduled) {
+                    // Check notification permission first (Android 13+)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        when {
+                            NotificationHelper.hasNotificationPermission(requireContext()) -> {
+                                showScheduleDateTimePicker()
+                            }
+                            shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) -> {
+                                // Show explanation
+                                showToast(requireContext(), "Allow notifications to get reminders for scheduled movies")
+                                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            else -> {
+                                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    } else {
+                        // No permission needed for older Android versions
+                        showScheduleDateTimePicker()
+                    }
+                } else {
+                    // Remove schedule
+                    scheduledViewModel.deleteScheduledMovie(movieResult, currentScheduledDate)
+                    isScheduled = false
+                    currentScheduledDate = 0
+                    updateScheduleButtonIcon()
+                    showToast(requireContext(), "Schedule removed")
+                }
             }
         }
     }
@@ -333,6 +388,7 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
                     isInWatchList = (result.id==mediaId)
                     if(isInWatchList){
                         changeAddToWatchListIcon()
+                        updateScheduleButtonVisibility()
                         break
                     }
                 }
@@ -351,12 +407,26 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
                         changeFavIcon()
                         setupPersonalNoteView(mediaId!!, res.personalNote)
                         binding.fragmentMovieDetailsPersonalNoteLl.isVisible = true
+                        updateScheduleButtonVisibility()
                         break
                     }
                     binding.fragmentMovieDetailsPersonalNoteLl.isVisible = false
                 }
             }
 
+        }
+
+        scheduledViewModel.getAllScheduledMovies().observe(viewLifecycleOwner) { scheduledList ->
+            if (scheduledList.isNotEmpty()) {
+                for (scheduled in scheduledList) {
+                    if (scheduled.id == mediaId) {
+                        isScheduled = true
+                        currentScheduledDate = scheduled.scheduledDate
+                        updateScheduleButtonIcon()
+                        break
+                    }
+                }
+            }
         }
 
         searchMovieViewModel.searchMovieLiveData.observe(viewLifecycleOwner) {
@@ -561,6 +631,35 @@ class MovieDetailsFragment : BottomSheetDialogFragment(){
         binding.apply {
             isFav = true
             favIcon.setImageDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.fav))
+        }
+    }
+
+    private fun updateScheduleButtonIcon() {
+        binding.apply {
+            if (isScheduled) {
+                scheduleIcon.setImageDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.baseline_done_all_24))
+            } else {
+                scheduleIcon.setImageDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.baseline_calendar_month_24))
+            }
+        }
+    }
+
+    private fun updateScheduleButtonVisibility() {
+        binding.fragmentMovieDetailsScheduleBtnContainer.visibility = 
+            if (isInWatchList || isFav) View.VISIBLE else View.GONE
+    }
+
+    private fun showScheduleDateTimePicker() {
+        ScheduleDateTimeDialog.show(requireContext()) { selectedDateTime ->
+            scheduledViewModel.insertScheduledMovie(movieResult, selectedDateTime)
+            currentScheduledDate = selectedDateTime
+            isScheduled = true
+            updateScheduleButtonIcon()
+            
+            // Format date for toast
+            val dateFormat = SimpleDateFormat("MMM dd, yyyy 'at' hh:mm a", Locale.getDefault())
+            val formattedDate = dateFormat.format(java.util.Date(selectedDateTime))
+            showToast(requireContext(), "Scheduled for $formattedDate. You'll get a notification!")
         }
     }
 
